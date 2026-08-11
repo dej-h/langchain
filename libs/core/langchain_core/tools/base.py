@@ -1501,7 +1501,14 @@ def _get_type_hints(
 
 
 def _get_injected_args_keys(func: Callable[..., Any]) -> frozenset[str]:
-    """Return runtime-injected parameters declared by a callable."""
+    """Return runtime-injected parameters declared by a callable.
+
+    Resolve annotations via `get_type_hints` rather than reading raw signature
+    annotations so postponed annotations, such as those created by
+    `from __future__ import annotations` or quoted forward references, are
+    recognized. Fall back to each parameter's raw annotation when type hints
+    cannot be resolved.
+    """
     params = signature(func).parameters
     hints = _get_type_hints(func, include_extras=True) or {}
     return frozenset(

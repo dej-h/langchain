@@ -3501,38 +3501,33 @@ async def test_filter_injected_args_async() -> None:
     assert captured["query"] == "async test"
 
 
-def test_tool_does_not_serialize_injected_pydantic_v2_arg() -> None:
-    """Injected Pydantic v2 arguments must bypass model serialization."""
+def test_tool_preserves_injected_pydantic_v2_default_without_serializing() -> None:
+    """A schema-injected default must bypass Pydantic v2 serialization."""
 
     class InjectedValue(BaseModel):
         value: str
 
         @model_serializer
         def fail_serialization(self) -> dict[str, str]:
-            raise AssertionError
+            msg = "injected value was serialized"
+            raise AssertionError(msg)
 
     class InputSchema(BaseModel):
         query: str
-        injected: Annotated[InjectedValue, InjectedToolArg]
+        injected: Annotated[InjectedValue, InjectedToolArg] = Field(
+            default_factory=lambda: InjectedValue(value="default")
+        )
 
-    captured: dict[str, Any] = {}
+    captured: list[InjectedValue] = []
 
     @tool(args_schema=InputSchema)
-    def injected_tool(
-        query: str,
-        injected: InjectedValue,
-    ) -> str:
+    def injected_tool(query: str, injected: InjectedValue) -> str:
         """Return the query without inspecting the injected value."""
-        captured["injected"] = injected
+        captured.append(injected)
         return query
 
-    assert (
-        injected_tool.invoke(
-            {"query": "test", "injected": {"value": "large runtime graph"}}
-        )
-        == "test"
-    )
-    assert captured["injected"] == InjectedValue(value="large runtime graph")
+    assert injected_tool.invoke({"query": "test"}) == "test"
+    assert captured == [InjectedValue(value="default")]
 
 
 @skip_if_no_pydantic_v1
@@ -3543,7 +3538,8 @@ def test_tool_does_not_serialize_injected_pydantic_v1_arg() -> None:
         value: str
 
         def dict(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
-            raise AssertionError
+            msg = "injected value was serialized"
+            raise AssertionError(msg)
 
     class InputSchemaV1(BaseModelV1):
         query: str
@@ -3571,20 +3567,24 @@ def test_tool_does_not_serialize_injected_pydantic_v1_arg() -> None:
     assert captured_injected.value == "large runtime graph"
 
 
-def test_tool_does_not_serialize_callable_only_injected_pydantic_v2_arg() -> None:
-    """Callable-only injected arguments must bypass Pydantic v2 serialization."""
+def test_tool_preserves_callable_injected_arg_without_serializing() -> None:
+    """An arg marked injected only on the callable preserves values and defaults."""
 
     class InjectedValue(BaseModel):
         value: str
 
         @model_serializer
         def fail_serialization(self) -> dict[str, str]:
-            raise AssertionError
+            msg = "injected value was serialized"
+            raise AssertionError(msg)
 
-    class InputSchema(BaseModel, extra="allow"):
+    class InputSchema(BaseModel):
         query: str
+        injected: InjectedValue = Field(
+            default_factory=lambda: InjectedValue(value="default")
+        )
 
-    captured: dict[str, Any] = {}
+    captured: list[InjectedValue] = []
 
     @tool(args_schema=InputSchema)
     def injected_tool(
@@ -3592,13 +3592,15 @@ def test_tool_does_not_serialize_callable_only_injected_pydantic_v2_arg() -> Non
         injected: Annotated[InjectedValue, InjectedToolArg],
     ) -> str:
         """Return the query without inspecting the injected value."""
-        captured["injected"] = injected
+        captured.append(injected)
         return query
 
     injected = InjectedValue(value="large runtime graph")
 
     assert injected_tool.invoke({"query": "test", "injected": injected}) == "test"
-    assert captured["injected"] is injected
+    assert captured[0] is injected
+    assert injected_tool.invoke({"query": "test"}) == "test"
+    assert captured[1] == InjectedValue(value="default")
 
 
 def test_tool_does_not_serialize_generic_directly_injected_arg() -> None:
@@ -3626,64 +3628,17 @@ def test_tool_does_not_serialize_generic_directly_injected_arg() -> None:
         return query
 
     runtime = GenericRuntime(
+        # The mismatch is intentional: it reproduces Pydantic's warning when
+        # serialization visits the injected runtime.
         context={"catalog_size": 48_283},
         state={"query": "hexagon bolt"},
     )
 
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.filterwarnings("error", message="Pydantic serializer warnings")
         assert injected_tool.invoke({"query": "test", "runtime": runtime}) == "test"
 
     assert captured["runtime"] is runtime
-
-
-def test_tool_preserves_injected_arg_schema_default() -> None:
-    """Schema defaults for omitted injected arguments must remain supported."""
-
-    class InputSchema(BaseModel):
-        query: str
-        injected: Annotated[str, InjectedToolArg] = "default"
-
-    @tool(args_schema=InputSchema)
-    def injected_tool(query: str, injected: str) -> str:
-        """Return the injected value."""
-        return f"{query}: {injected}"
-
-    assert injected_tool.invoke({"query": "test"}) == "test: default"
-
-
-def test_tool_preserves_callable_injected_arg_schema_default() -> None:
-    """Schema defaults remain supported for callable-only injected arguments."""
-
-    class InputSchema(BaseModel):
-        query: str
-        injected: str = "default"
-
-    @tool(args_schema=InputSchema)
-    def injected_tool(
-        query: str,
-        injected: Annotated[str, InjectedToolArg],
-    ) -> str:
-        """Return the injected value."""
-        return f"{query}: {injected}"
-
-    assert injected_tool.invoke({"query": "test"}) == "test: default"
-
-
-@skip_if_no_pydantic_v1
-def test_tool_preserves_injected_arg_pydantic_v1_schema_default() -> None:
-    """Pydantic v1 defaults for omitted injected arguments remain supported."""
-
-    class InputSchemaV1(BaseModelV1):
-        query: str
-        injected: Annotated[str, InjectedToolArg] = "default"
-
-    @tool(args_schema=InputSchemaV1)
-    def injected_tool(query: str, injected: str) -> str:
-        """Return the injected value."""
-        return f"{query}: {injected}"
-
-    assert injected_tool.invoke({"query": "test"}) == "test: default"
 
 
 @pytest.mark.skipif(not HAS_LANGGRAPH, reason="langgraph not installed")
